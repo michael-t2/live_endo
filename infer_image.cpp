@@ -4,9 +4,6 @@
 // picks one image, normalises it to 0-1, runs it through model.onnx using
 // libonnx_wrapper.dll, and saves the model's output as a greyscale PNG.
 //
-// PNG writing uses stb_image_write.h (public domain, single header,
-// https://github.com/nothings/stb), which must sit next to this file.
-//
 // Build on macOS (cross-compile for 64-bit Windows):
 //   x86_64-w64-mingw32-g++ -O2 -std=c++17 -static -o infer_image.exe infer_image.cpp ./libonnx_wrapper.dll
 //
@@ -40,15 +37,10 @@
 extern "C" {
 int     CreateSession(const char* modelPath);
 int     DestroySession(int sessionId);
-int     GetInputCount(int sessionId);
-int     GetOutputCount(int sessionId);
-int     GetInputShapeDimCount(int sessionId, int inputIndex);
 int64_t GetInputShapeDim(int sessionId, int inputIndex, int dimIndex);
-int     GetOutputShapeDimCount(int sessionId, int outputIndex);
 int64_t GetOutputShapeDim(int sessionId, int outputIndex, int dimIndex);
 int     RunInference(int sessionId, int inputIndex, float* inputBuffer, int inputSize,
                      int outputIndex, float* outputBuffer, int outputSize);
-int     GetLastErrorMessage(int sessionId, char* buffer, int bufferSize);
 }
 
 // ----------------------------------------------------------------------------
@@ -133,13 +125,6 @@ static bool LoadCsv(const std::string& path) {
     return true;
 }
 
-// Print the wrapper's stored error message for a session.
-static void PrintWrapperError(int sessionId, const char* what) {
-    char msg[1024];
-    GetLastErrorMessage(sessionId, msg, sizeof(msg));
-    fprintf(stderr, "%s failed: %s\n", what, msg);
-}
-
 // ============================================================================
 // main
 // ============================================================================
@@ -190,13 +175,13 @@ int main(int argc, char** argv) {
     // Step 4: Normalise to 0-1 with (value - min) / (max - min)  
     //         NaN pixels are set to 0. If every pixel is equal, all are 0.
     // ------------------------------------------------------------------
-    std::vector<double> input(IMG_PIXELS);
+    std::vector<float> input(IMG_PIXELS);
     const double range = maxVal - minVal;
     for (int y = 0; y < IMG_H; y++) {
         for (int x = 0; x < IMG_W; x++) {
             double v = img[y][x];
             double norm = (std::isnan(v) || range == 0.0) ? 0.0 : (v - minVal) / range;
-            input[(size_t)y * IMG_W + x] = norm;
+            input[(size_t)y * IMG_W + x] = (float)norm;
         }
     }
 
@@ -214,35 +199,13 @@ int main(int argc, char** argv) {
     }
 
     // ------------------------------------------------------------------
-    // Step 6: Check the model's input and output sizes match one
-    //         64 x 64 image (the model here is [1, 1, 64, 64] for both).
-    //         A dynamic dimension (-1) is treated as 1.
-    // ------------------------------------------------------------------
-    int64_t inElems = 1, outElems = 1;
-    for (int d = 0; d < GetInputShapeDimCount(session, 0); d++) {
-        int64_t dim = GetInputShapeDim(session, 0, d);
-        inElems *= (dim > 0 ? dim : 1);
-    }
-    for (int d = 0; d < GetOutputShapeDimCount(session, 0); d++) {
-        int64_t dim = GetOutputShapeDim(session, 0, d);
-        outElems *= (dim > 0 ? dim : 1);
-    }
-    if (GetInputCount(session) < 1 || GetOutputCount(session) < 1 ||
-        inElems != IMG_PIXELS || outElems != IMG_PIXELS) {
-        fprintf(stderr, "Model expects %lld input / %lld output values, not %d\n",
-                (long long)inElems, (long long)outElems, IMG_PIXELS);
-        DestroySession(session);
-        return 1;
-    }
-
-    // ------------------------------------------------------------------
     // Step 7: Run inference on the single normalised image.
     //         Input 0 -> output 0, 4096 floats each way.
     // ------------------------------------------------------------------
     std::vector<float> output(IMG_PIXELS);
     if (RunInference(session, 0, input.data(), IMG_PIXELS,
                      0, output.data(), IMG_PIXELS) != 0) {
-        PrintWrapperError(session, "RunInference");
+        fprintf(stderr, "RunInference failed\n");
         DestroySession(session);
         return 1;
     }
